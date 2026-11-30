@@ -1,0 +1,31 @@
+environment {
+    QT_QPA_PLATFORM "wayland;xcb"
+    SDL_VIDEODRIVER "wayland,x11"
+    CLUTTER_BACKEND "wayland,x11"
+    QT_WAYLAND_DISABLE_WINDOWDECORATION "1"
+    MOZ_ENABLE_WAYLAND "1"
+    ELECTRON_OZONE_PLATFORM_HINT "auto"
+    LIBVA_DRIVER_NAME "nvidia"
+}
+
+prefer-no-csd
+
+hotkey-overlay {
+    skip-at-startup
+}
+
+screenshot-path "~/Pictures/Screenshots/%Y-%m-%d_%H-%M-%S.png"
+
+spawn-at-startup "quickshell"
+spawn-at-startup "/usr/lib/polkit-kde-authentication-agent-1"
+spawn-sh-at-startup "swaybg -m fill -i ~/.config/wallpapers/main.jpg"
+spawn-at-startup "ghostty"
+spawn-at-startup "librewolf"
+spawn-at-startup "telegram-desktop"
+
+include "outputs.kdl"
+include "input.kdl"
+include "layout.kdl"
+include "rules.kdl"
+include "binds.kdl"
+include optional=true "local.kdl"

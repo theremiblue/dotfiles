@@ -1,0 +1,40 @@
+#!/bin/sh
+
+dir="$HOME/Pictures/Screenshots"
+file="$dir/$(date +%Y-%m-%d_%H-%M-%S).png"
+timeout_ms=3000
+
+mkdir -p "$dir"
+
+notify() {
+    notify-send -t "$timeout_ms" "$1" "$2"
+}
+
+copy_file() {
+    wl-copy --type image/png < "$1"
+}
+
+case "$1" in
+    full-save|full-copy)
+        grim -t png "$file" || exit 1
+        label="Screenshot"
+        ;;
+    region-save|region-copy)
+        area="$(slurp)" || exit 1
+        grim -t png -g "$area" "$file" || exit 1
+        label="Region screenshot"
+        ;;
+    *)
+        echo "usage: screenshot {full-save|region-save|full-copy|region-copy}" >&2
+        exit 2
+        ;;
+esac
+
+case "$1" in
+    *-copy)
+        copy_file "$file" && notify "$label copied" "$file"
+        ;;
+    *-save)
+        notify "$label saved" "$file"
+        ;;
+esac

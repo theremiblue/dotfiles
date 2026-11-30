@@ -1,0 +1,36 @@
+[log]
+    abbrevCommit = true
+
+[core]
+    abbrev = 6
+
+[format]
+    pretty = medium
+
+[alias]
+    # Debug git aliases `git debug <alias>`
+    debug = !GIT_TRACE=1 git
+
+    panicfire = "!sh -c 'git commit -am wip && shutdown -h +1 \"Git panicfire engaged\"'"
+
+    remote-verbose = remote --verbose
+
+    amend = commit --amend --no-edit
+
+    force-push = push --force-with-lease
+
+    log-graph = log --graph --abbrev-commit --decorate --all
+
+    last = show --stat --patch --format=fuller HEAD
+
+    ### Additional Shorthands
+    ap = add -p
+
+    d = diff
+    sd = diff --staged
+
+    fp = force-push
+    lg = log-graph
+    rv = remote-verbose
+    up = unpushed
+    rebup = rebase-unpushed

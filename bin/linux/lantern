@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: lantern [toggle|show|hide|refresh]
+
+Control the Quickshell Lantern launcher.
+EOF
+}
+
+action="${1:-toggle}"
+
+case "$action" in
+    toggle|refresh) ipc_action="$action" ;;
+    show) ipc_action="reveal" ;;
+    hide) ipc_action="dismiss" ;;
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
+
+quickshell ipc --any-display call lantern "$ipc_action"

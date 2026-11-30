@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: install-fonts [--user|--system]
+
+Install the fonts vendored in this dotfiles repo on macOS.
+
+Options:
+  --user      Install for the current user under ~/Library/Fonts/dotfiles (default)
+  --system    Install system-wide under /Library/Fonts/dotfiles
+  -h, --help  Show this help
+EOF
+}
+
+run_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
+script_path="$(readlink -f "${BASH_SOURCE[0]}")"
+dotfiles_dir="$(cd "$(dirname "$script_path")/../.." && pwd)"
+source_dir="$dotfiles_dir/fonts"
+scope="${1:---user}"
+
+prefix=()
+case "$scope" in
+    --user)
+        target_dir="$HOME/Library/Fonts/dotfiles"
+        ;;
+    --system)
+        target_dir="/Library/Fonts/dotfiles"
+        prefix=(run_root)
+        ;;
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    *)
+        usage >&2
+        exit 2
+        ;;
+esac
+
+if [ ! -d "$source_dir" ]; then
+    echo "Font source directory not found: $source_dir" >&2
+    exit 1
+fi
+
+"${prefix[@]}" install -d "$target_dir"
+"${prefix[@]}" find "$source_dir" -type f -name "*.ttf" -exec cp -f {} "$target_dir/" \;
+
+echo "Installed fonts from $source_dir to $target_dir"

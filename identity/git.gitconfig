@@ -1,0 +1,14 @@
+[user]
+    name = Dmitry Vasyliev
+    email = me@remiblue.com
+    signingkey = ~/.ssh/id_theremiblue.pub
+
+[gpg]
+    format = ssh
+
+[commit]
+    gpgsign = true
+
+[alias]
+    seal = "!git -c gpg.format=openpgp -c user.signingkey=BF478F251C3D13DA9BA1EDC66EF3DBFB76F82FB1 tag -s"
+    verify-seal = "!git -c gpg.ssh.program=false -c gpg.x509.program=false verify-tag"

@@ -1,0 +1,254 @@
+#!/bin/bash
+
+set -euo pipefail
+
+ST_CONFIG_DIR="${ST_CONFIG_DIR:-$HOME/.config/st}"
+ST_PUBLIC_KEY="${ST_PUBLIC_KEY:-$HOME/.config/openpgp/public-key.asc}"
+ST_WORK="$(mktemp -d)"
+chmod 700 "$ST_WORK"
+trap 'rm -rf "$ST_WORK"' EXIT
+
+die() { echo "error: $*" >&2; exit 1; }
+
+sha256() {
+    command -v sha256sum >/dev/null 2>&1 && { sha256sum "$@"; return; }
+    shasum -a 256 "$@"
+}
+
+load_provider() {
+    local name="$1"
+    TSA_DIR="$ST_CONFIG_DIR/providers/$name"
+    [[ "$name" =~ ^[a-zA-Z0-9._-]+$ && -f "$TSA_DIR/provider.conf" ]] \
+        || die "Unknown provider: $name"
+    # shellcheck disable=SC1090
+    . "$TSA_DIR/provider.conf"
+    TSA_NAME="$name"
+}
+
+key_fpr() {
+    local asc="$1"
+    local gnupg="$ST_WORK/gnupg-show"
+    local fprs
+
+    [[ -f "$asc" ]] || die "OpenPGP public key not found: $asc"
+    mkdir -m 700 -p "$gnupg"
+    fprs="$(
+        GNUPGHOME="$gnupg" gpg --batch --show-keys --with-colons "$asc" 2>/dev/null \
+            | awk -F: '$1=="pub"{w=1;next} w&&$1=="fpr"{print $10;w=0}'
+    )" || die "Invalid OpenPGP key: $asc"
+
+    [[ "$(awk 'NF{n++} END{print n+0}' <<< "$fprs")" -eq 1 ]] \
+        || die "Expected 1 primary key in $asc"
+    printf '%s\n' "$fprs"
+}
+
+trusted_fpr() {
+    local fpr="${ST_TRUSTED_FPR:-$(key_fpr "$ST_PUBLIC_KEY")}"
+    fpr="${fpr// /}"
+    fpr="${fpr^^}"
+    [[ "$fpr" =~ ^[0-9A-F]{40}$ ]] || die "Invalid trusted fingerprint: $fpr"
+    printf '%s\n' "$fpr"
+}
+
+safe_extract() {
+    local archive="$1"
+    local dest="$2"
+
+    [[ -f "$archive" ]] || die "Archive not found: $archive"
+    tar -tzvf "$archive" 2>/dev/null \
+        | awk 'substr($1,1,1) !~ /^[-d]$/ { exit 1 } END { exit (NR == 0) }' \
+        || die "Unsafe or invalid archive: $archive"
+
+    tar -tzf "$archive" 2>/dev/null | awk '
+        {
+            if ($0 == "" || $0 ~ /^\// || $0 ~ /\\/ || $0 ~ /(^|\/)\.\.(\/|$)/) exit 1
+            p = $0; sub(/^\.\//, "", p); sub(/\/$/, "", p)
+            if (p == "" || p == "payload.tar.gz" || p == "SHA256SUMS" || p == "SHA256SUMS.asc" ||
+                p == "public-key.asc" || p == "timestamp.tsq" || p == "timestamp.tsr" ||
+                p == "metadata.json" || p == "certificates") next
+            if (p ~ /^certificates\/[^\/]+\.(pem|crt)$/) next
+            exit 1
+        }
+        END { exit (NR == 0) }
+    ' || die "Unexpected or unsafe path in archive: $archive"
+
+    mkdir -m 700 -p "$dest"
+    ( umask 077; tar -xzf "$archive" -C "$dest" )
+}
+
+verify_dir() {
+    local dir="$1"
+    local fpr="$2"
+    local gnupg="$ST_WORK/gnupg-verify"
+    local certs="$ST_WORK/certs"
+    local provider
+    local status
+    local sig_fpr
+    local pri_fpr
+
+    [[ -f "$dir/metadata.json" ]] || die "Missing metadata.json"
+    [[ "$(jq -r '.format_version // empty' "$dir/metadata.json")" == "1" ]] \
+        || die "Unsupported format_version"
+    provider="$(jq -r '.provider // empty' "$dir/metadata.json")"
+    [[ -n "$provider" ]] || die "Missing provider in metadata.json"
+
+    grep -qxE '[0-9a-f]{64} [ *]payload\.tar\.gz' "$dir/SHA256SUMS" 2>/dev/null \
+        || die "Invalid SHA256SUMS"
+    [[ "$(wc -l < "$dir/SHA256SUMS")" -eq 1 ]] || die "Invalid SHA256SUMS"
+    ( cd "$dir" && sha256 -c SHA256SUMS >/dev/null ) || die "SHA-256 mismatch"
+
+    rm -rf "$gnupg"
+    mkdir -m 700 "$gnupg"
+    GNUPGHOME="$gnupg" gpg --batch --quiet --import "$dir/public-key.asc" 2>/dev/null \
+        || die "Invalid archive public-key.asc"
+    status="$(
+        GNUPGHOME="$gnupg" gpg --batch --status-fd=1 --verify \
+            "$dir/SHA256SUMS.asc" "$dir/SHA256SUMS" 2>/dev/null
+    )" || die "OpenPGP signature verification failed"
+
+    sig_fpr="$(awk '$2=="VALIDSIG"{print $3;exit}' <<< "$status")"
+    pri_fpr="$(awk '$2=="VALIDSIG"{print $12;exit}' <<< "$status")"
+    [[ "${pri_fpr:-$sig_fpr}" == "$fpr" ]] \
+        || die "Signature does not belong to trusted key $fpr"
+
+    load_provider "$provider"
+    mkdir -m 700 -p "$certs"
+    shopt -s nullglob
+    awk 1 "$TSA_DIR/cacert.pem" "$TSA_DIR"/history/*.pem > "$certs/ca.pem" 2>/dev/null || true
+    awk 1 "$dir/certificates/tsa.crt" "$TSA_DIR"/*.crt "$TSA_DIR"/history/*.crt > "$certs/chain.pem" 2>/dev/null || true
+    shopt -u nullglob
+    [[ -s "$certs/ca.pem" ]] || die "No trusted CA certificates for provider '$provider'"
+
+    openssl ts -verify -data "$dir/SHA256SUMS.asc" \
+        -in "$dir/timestamp.tsr" -CAfile "$certs/ca.pem" -untrusted "$certs/chain.pem" >/dev/null 2>&1 \
+        || die "Timestamp verification failed (data)"
+    openssl ts -verify -queryfile "$dir/timestamp.tsq" \
+        -in "$dir/timestamp.tsr" -CAfile "$certs/ca.pem" -untrusted "$certs/chain.pem" >/dev/null 2>&1 \
+        || die "Timestamp verification failed (query)"
+
+    V_PROVIDER="$provider"
+    V_SHA="$(awk '{print $1}' "$dir/SHA256SUMS")"
+    V_SUBKEY="$sig_fpr"
+    V_UID="$(
+        GNUPGHOME="$gnupg" gpg --batch --with-colons --list-keys "$fpr" 2>/dev/null \
+            | awk -F: '$1=="uid"{print $10;exit}'
+    )"
+    V_TIME="$(
+        openssl ts -reply -in "$dir/timestamp.tsr" -text 2>/dev/null \
+            | awk -F'Time stamp: ' 'NF>1{print $2;exit}'
+    )"
+}
+
+cmd_verify() {
+    [[ $# -eq 1 ]] || die "Usage: st-verify <archive.tar.gz>"
+    local fpr
+    fpr="$(trusted_fpr)"
+    safe_extract "$1" "$ST_WORK/extract"
+    verify_dir "$ST_WORK/extract" "$fpr"
+    echo "OK: $1"
+    echo "  SHA-256:   $V_SHA"
+    echo "  Signer:    $V_UID ($fpr)"
+    echo "  Subkey:    $V_SUBKEY"
+    echo "  Timestamp: $V_TIME ($V_PROVIDER)"
+}
+
+cmd_info() {
+    [[ $# -eq 1 ]] || die "Usage: st-info <archive.tar.gz>"
+    local dir="$ST_WORK/extract"
+    local gnupg="$ST_WORK/gnupg-show"
+    local key_info
+
+    safe_extract "$1" "$dir"
+    mkdir -m 700 -p "$gnupg"
+    key_info="$(GNUPGHOME="$gnupg" gpg --batch --show-keys --with-colons "$dir/public-key.asc" 2>/dev/null || true)"
+
+    echo "Archive:   $1 (v$(jq -r '.format_version // "?"' "$dir/metadata.json"))"
+    echo "Created:   $(jq -r '.created_utc // "?"' "$dir/metadata.json")"
+    echo "Provider:  $(jq -r '.provider // "?"' "$dir/metadata.json")"
+    echo "Identity:  $(awk -F: '$1=="uid"{print $10;exit}' <<< "$key_info") ($(awk -F: '$1=="pub"{w=1;next} w&&$1=="fpr"{print $10;exit}' <<< "$key_info"))"
+    echo "Timestamp: $(openssl ts -reply -in "$dir/timestamp.tsr" -text 2>/dev/null | awk -F'Time stamp: ' 'NF>1{print $2;exit}')"
+    echo "Payload:   $(sha256 "$dir/payload.tar.gz" | awk '{print $1}')"
+}
+
+cmd_create() {
+    local provider="${ST_PROVIDER:-freetsa}"
+    if [[ "${1:-}" == "--provider" ]]; then
+        [[ $# -ge 3 ]] || die "Usage: st [--provider <name>] <file-or-dir>"
+        provider="$2"
+        shift 2
+    fi
+    [[ $# -eq 1 ]] || die "Usage: st [--provider <name>] <file-or-dir>"
+    [[ -e "$1" ]] || die "Not found: $1"
+
+    local abs
+    if [[ -d "$1" ]]; then
+        abs="$(cd "$1" && pwd)"
+    else
+        abs="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+    fi
+    [[ "$abs" != "/" ]] || die "Refusing to archive /"
+
+    local parent
+    local name
+    local out
+    local fpr
+    local b="$ST_WORK/bundle"
+    local ts_err
+
+    parent="$(dirname "$abs")"
+    name="$(basename "$abs")"
+    out="${name}-$(date -u +%Y-%m-%d)-st.tar.gz"
+    [[ ! -e "$out" ]] || die "Refusing to overwrite existing archive: $out"
+
+    load_provider "$provider"
+    [[ -f "$TSA_DIR/cacert.pem" && -f "$TSA_DIR/tsa.crt" ]] || die "Missing TSA certificates in $TSA_DIR"
+    fpr="$(key_fpr "$ST_PUBLIC_KEY")"
+
+    mkdir -p "$b/certificates"
+    tar -czf "$b/payload.tar.gz" -C "$parent" -- "$name"
+    ( cd "$b" && sha256 payload.tar.gz > SHA256SUMS )
+    gpg --local-user "$fpr" --armor --detach-sign --output "$b/SHA256SUMS.asc" "$b/SHA256SUMS"
+
+    cp "$ST_PUBLIC_KEY" "$b/public-key.asc"
+    cp "$TSA_DIR/cacert.pem" "$b/certificates/cacert.pem"
+    cp "$TSA_DIR/tsa.crt" "$b/certificates/tsa.crt"
+
+    ts_err="$(
+        openssl ts -query -data "$b/SHA256SUMS.asc" "-$TSA_HASH" -cert -out "$b/timestamp.tsq" 2>&1
+    )" || die "Timestamp query failed: $ts_err"
+
+    curl -fsS --connect-timeout 15 --max-time 60 \
+        -H "Content-Type: application/timestamp-query" \
+        --data-binary "@$b/timestamp.tsq" \
+        "$TSA_URL" \
+        -o "$b/timestamp.tsr"
+
+    jq -n \
+        --arg created "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+        --arg provider "$TSA_NAME" \
+        --arg hash "$TSA_HASH" \
+        --arg fpr "$fpr" \
+        '{format_version: 1, created_utc: $created, provider: $provider, hash_algorithm: $hash, primary_fingerprint: $fpr}' \
+        > "$b/metadata.json"
+
+    verify_dir "$b" "$fpr"
+
+    tar -czf "$ST_WORK/out.tar.gz" -C "$b" \
+        payload.tar.gz \
+        SHA256SUMS \
+        SHA256SUMS.asc \
+        public-key.asc \
+        timestamp.tsq \
+        timestamp.tsr \
+        metadata.json \
+        certificates
+
+    ( set -C; cat "$ST_WORK/out.tar.gz" > "$out" ) || die "Refusing to overwrite: $out"
+    echo "Created: $out ($V_TIME, $V_PROVIDER)"
+}
+
+case "${1:-}" in
+    --verify) shift; cmd_verify "$@" ;;
+    --info)   shift; cmd_info "$@" ;;
+    *)        cmd_create "$@" ;;
+esac
