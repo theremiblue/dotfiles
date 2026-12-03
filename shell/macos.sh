@@ -10,10 +10,6 @@ if command -v brew >/dev/null 2>&1; then
     unset homebrew_prefix
 fi
 
-if [ -d "/Applications/Zed.app/Contents/MacOS" ] && ! command -v zed >/dev/null 2>&1; then
-    alias zed='/Applications/Zed.app/Contents/MacOS/cli'
-fi
-
 brew() {
     local confirm
     local side_effects
