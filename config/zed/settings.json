@@ -90,6 +90,11 @@
     "use_on_type_format": false,
     "show_completions_on_input": false,
     "diff_view_style": "unified",
+    "git": {
+        "inline_blame": {
+            "enabled": false
+        }
+    },
 
     "edit_predictions": {
         "allow_data_collection": "no",
